@@ -61,6 +61,15 @@ all the target is `split`, where the old `/start` alias opened a tab; say `/star
 for that. A `split` still needs the originating pane (see
 `/start-split`); if there is none, say so plainly and run `--target tab`.
 
+**Which agent runs the new session.** The same one that is running this: Claude when you are
+Claude Code (`--agent claude`), Pi when you are Pi (`--agent pi`). A word `claude` or `pi`
+among the leading words (in either order with the target) overrides that, so `/start claude
+split fix the cache` opens Claude from Pi. Say which agent *this* session is with
+`--source-agent` (`claude` when you are Claude Code, `pi` when you are Pi): the handoff links
+back to this session's transcript and its resume line depends on it. Pi launches only into
+REX for now; anywhere else the script makes the worktree and handoff, exits 5 and prints the
+line to run by hand.
+
 ## Four backends: herdr, cmux, REX or ghostty (auto-detected)
 
 The launch is driven through a backend the script picks at run time — **herdr**,
@@ -209,6 +218,25 @@ session never needs to keep. So after you
 synthesize the handoff and get the branch base, you **dispatch a background agent
 to run the script** and report back a short summary. The verbose output lives in
 the background agent's context; the main session stays light.
+
+## Running in Pi
+
+Pi loads this skill from its own folder and has no Claude Code plugin variables or background
+`Agent` tool, so read the steps below with these changes:
+
+- **The script** is `scripts/spinoff.sh` in this skill's folder. `${CLAUDE_PLUGIN_ROOT}` is
+  unset in Pi; use the folder this file was loaded from.
+- **No background runner.** Skip "Dispatch a background agent" in Step 4 and run the script
+  yourself with the bash tool, giving the call a timeout of at least 300 seconds. Its ~40
+  lines of step output land in this session; relay only the summary block.
+- **Questions** (branch base, target workspace) are plain chat questions: there is no
+  `AskUserQuestion`. Ask once, before running the script, and wait for the answer.
+- **Transcript.** Do not resolve one. Pass `--source-agent pi --session-cwd "$(pwd)"` and leave
+  `--session-transcript` out: the script reads Pi's session folder for that directory
+  (`~/.pi/agent/sessions/--<cwd>--/`) and takes the newest file, which is this session because
+  the script runs in the foreground here. The resume line becomes `pi --session <id>`.
+- **The new session** runs Pi: pass `--agent pi`. It needs REX (`$REX_SESSION` set); pass
+  `$REX_BLOCK` as `--from-surface` for a split.
 
 ## The workflow at a glance
 
