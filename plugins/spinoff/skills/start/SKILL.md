@@ -1,8 +1,8 @@
 ---
-name: spinoff
+name: start
 description: >-
-  Command-invoked only (via /start-session, /start-split, /start-workspace, or the
-  /start alias) — do NOT trigger this skill from conversational phrasing on your own.
+  Command-invoked only (via /start, /start-session, /start-split or /start-workspace)
+  — do NOT trigger this skill from conversational phrasing on your own.
   It forks the current thread of work into its own place: takes the topic/plan/idea
   just discussed and moves it into a fresh git worktree with a new, already-briefed
   Claude session, so this session stays focused and the new one picks up the context.
@@ -17,10 +17,10 @@ description: >-
   work, suggest the command rather than acting.
 ---
 
-# Spinoff
+# Start
 
-**Invoked only via `/start-session`, `/start-split`, `/start-workspace`, or the
-`/start` alias.**
+**Invoked only via `/start` (this skill, `spinoff:start`), `/start-session`,
+`/start-split` or `/start-workspace`.**
 This skill has real side effects (creates a worktree, opens a tab or workspace,
 launches a Claude session) so it runs only on those explicit commands — never
 auto-triggered from how the user happens to phrase something. If the user
@@ -36,16 +36,30 @@ the why, the dead-ends, the decisions. A spinoff that just makes a branch loses
 all of that. So the heart of this skill is writing a genuinely useful handoff,
 not the mechanical git/terminal plumbing (which the bundled script handles).
 
-## Three commands, one skill
+## One skill, four ways in
 
 | Command | Where the new Claude lands |
 | --- | --- |
-| `/start-session` (and the `/start` alias) | A new **tab** on the current workspace's left agent pane — `--target tab`. |
+| `/start [tab\|split\|workspace] [left] <topic>` | This skill, directly. The first word picks the target; **with none, it is `split`**. |
+| `/start-session` | A new **tab** on the current workspace's left agent pane — `--target tab`. |
 | `/start-split` | **Beside the pane you're in**, in the current tab — `--target split`, plus `--split-direction right|left` (default right). |
 | `/start-workspace` | A **brand-new workspace**: briefed Claude on the left, the handoff markdown rendered alongside on the right — `--target workspace`. |
 
-All three run the same `spinoff.sh`; they differ only in the `--target` they pass
+All of them run the same `spinoff.sh`; they differ only in the `--target` they pass
 (and, for split, the direction and the originating surface).
+
+**Reading `$ARGUMENTS`.** The three `/start-*` commands tell you the target in their own
+text (`--target tab`, and so on); use that and treat everything they pass as the topic.
+When you were started as `/start` itself there is no such text, so read the arguments:
+an optional first word `tab`, `split` or `workspace` is the target (default `split`), an
+optional `left` or `right` after it is the split direction, and the rest is the topic
+hint for the feature name and the handoff. A first word that is not one of those is the
+start of the topic, not a target. The reverse bites: a topic that itself begins with `tab`,
+`split` or `workspace` (`/start split the parser in two`) loses that word to the target, so
+spell the target out first (`/start split split the parser in two`). With no target word at
+all the target is `split`, where the old `/start` alias opened a tab; say `/start tab ...`
+for that. A `split` still needs the originating pane (see
+`/start-split`); if there is none, say so plainly and run `--target tab`.
 
 ## Four backends: herdr, cmux, REX or ghostty (auto-detected)
 
@@ -477,7 +491,7 @@ HERDR_BIN="<absolute path from `command -v herdr` here>" \
 CMUX_BIN="<absolute path from `command -v cmux` here>" \
 REX_BIN="<absolute path from `command -v rex` here>" \
 REX_SESSION="<this session's $REX_SESSION, REX sessions only>" \
-bash "${CLAUDE_PLUGIN_ROOT}/skills/spinoff/scripts/spinoff.sh" \
+bash "${CLAUDE_PLUGIN_ROOT}/skills/start/scripts/spinoff.sh" \
   --name "<kebab-feature-name>" \
   --label "<Ticket: Title, or just Title when there is no ticket>" \
   --handoff "<the session-isolated handoff path you wrote above>" \

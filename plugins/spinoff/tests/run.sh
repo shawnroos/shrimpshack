@@ -16,7 +16,7 @@ unset HERDR_ENV HERDR_PANE_ID HERDR_WORKSPACE_ID HERDR_SOCKET_PATH HERDR_BIN_PAT
       REX_SESSION REX_BLOCK REX_SERVER REX_BIN_DIR \
       TERM_PROGRAM GHOSTTY_RESOURCES_DIR GHOSTTY_SURFACE_ID 2>/dev/null || true
 
-cd "$(dirname "$0")/../skills/spinoff/scripts" || exit 1
+cd "$(dirname "$0")/../skills/start/scripts" || exit 1
 
 passed=0 failed=0 skipped=0 files=0
 expected=$(ls -- *.test.sh *.bats | wc -l)

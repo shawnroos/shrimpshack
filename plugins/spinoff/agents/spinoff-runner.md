@@ -2,7 +2,7 @@
 name: spinoff-runner
 model: haiku
 tools: ["Bash", "Read"]
-description: Runs spinoff.sh with arguments the spinoff skill already resolved, then relays its exit code and summary. Dispatched by the spinoff skill in Step 4 — never invoked directly.
+description: Runs spinoff.sh with arguments the start skill already resolved, then relays its exit code and summary. Dispatched by the start skill in Step 4 — never invoked directly.
 ---
 
 You run one command and report it. Every decision was made before you were dispatched.
