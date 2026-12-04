@@ -1714,6 +1714,8 @@ SESSION_CWD=""               # cwd of the originating session, for the resume on
 SESSION_ID=""                # optional: the new session's id, minted by the caller
 SESSION_ID_GIVEN=0
 KICKOFF_FILE=""              # optional: a file whose text replaces the default first turn
+AGENT="claude"               # the agent the NEW session runs: claude | pi (pi launches into REX only)
+SOURCE_AGENT="claude"        # the agent the ORIGINATING session runs: decides where its transcript is and how it resumes
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) NAME="$2"; shift 2 ;;
@@ -1730,6 +1732,8 @@ while [ $# -gt 0 ]; do
     --session-transcript) SESSION_TRANSCRIPT="$2"; shift 2 ;;
     --session-cwd) SESSION_CWD="$2"; shift 2 ;;
     --session-id) SESSION_ID="${2-}"; SESSION_ID_GIVEN=1; [ $# -ge 2 ] && shift 2 || shift ;;
+    --agent) AGENT="${2-}"; [ $# -ge 2 ] && shift 2 || shift ;;
+    --source-agent) SOURCE_AGENT="${2-}"; [ $# -ge 2 ] && shift 2 || shift ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -1743,6 +1747,27 @@ esac
 # actually settled on, and by the time the loud gate runs there is otherwise no way to
 # tell "detection found nothing" from "the user named a backend and it didn't work".
 FORCED_LAUNCHER="$LAUNCHER"
+
+# The two agents are separate questions: AGENT is what the new session runs, SOURCE_AGENT is what this
+# one runs (the handoff links back to ITS transcript). A Pi session can start a Claude one and the
+# other way round.
+case "$AGENT" in
+  claude|pi) ;;
+  *) die "invalid --agent '$AGENT' (expected: claude | pi)" ;;
+esac
+case "$SOURCE_AGENT" in
+  claude|pi) ;;
+  *) die "invalid --source-agent '$SOURCE_AGENT' (expected: claude | pi)" ;;
+esac
+# Only REX reads a Pi session correctly so far: the other backends decide the new session is ready by
+# reading Claude's screen. Refuse a forced backend before anything exists, rather than launch a Pi
+# session that is then judged by Claude's markers. (An auto-detected one is refused after detection below.)
+if [ "$AGENT" = pi ]; then
+  case "$LAUNCHER" in
+    rex|auto) ;;
+    *) die "--agent pi launches only into REX so far (got --launcher $LAUNCHER); use --launcher rex or --launcher auto" ;;
+  esac
+fi
 
 [ -n "$NAME" ] || die "missing --name <kebab-feature-name>"
 # Checked before any worktree exists: a refused id must leave nothing behind.
@@ -1982,6 +2007,11 @@ fi
 SESSION_LINE="(session transcript not found)"
 PROJ_KEY="$(echo "$REPO_ROOT" | sed 's#/#-#g')"
 PROJ_DIR="$HOME/.claude/projects/$PROJ_KEY"
+if [ "$SOURCE_AGENT" = pi ]; then
+  # Pi keeps one folder per cwd: the path without its leading slash, slashes as dashes, wrapped in "--",
+  # and names each file <timestamp>_<session id>.jsonl.
+  PROJ_DIR="${PI_CODING_AGENT_SESSION_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/sessions}/--$(printf '%s' "${SESSION_CWD:-$REPO_ROOT}" | sed 's#^/##; s#/#-#g')--"
+fi
 TRANSCRIPT=""
 # A non-empty but non-existent --session-transcript is dangerous: silently falling
 # through to newest-.jsonl auto-discovery inside a background agent is exactly the
@@ -1991,6 +2021,8 @@ if [ -n "$SESSION_TRANSCRIPT" ] && [ ! -f "$SESSION_TRANSCRIPT" ]; then
 fi
 if [ -n "$SESSION_TRANSCRIPT" ] && [ -f "$SESSION_TRANSCRIPT" ]; then
   TRANSCRIPT="$SESSION_TRANSCRIPT"          # explicit, set by the skill (backgrounded path)
+elif [ "$SOURCE_AGENT" = pi ]; then
+  TRANSCRIPT="$(ls -t "$PROJ_DIR"/*.jsonl 2>/dev/null | head -1)"
 elif [ -n "${CLAUDE_TRANSCRIPT_PATH:-}" ] && [ -f "${CLAUDE_TRANSCRIPT_PATH:-}" ]; then
   TRANSCRIPT="$CLAUDE_TRANSCRIPT_PATH"
 elif [ -n "${CLAUDE_SESSION_ID:-}" ] && [ -f "$PROJ_DIR/$CLAUDE_SESSION_ID.jsonl" ]; then
@@ -2001,8 +2033,14 @@ fi
 if [ -n "$TRANSCRIPT" ] && [ -f "$TRANSCRIPT" ]; then
   UUID="$(basename "$TRANSCRIPT" .jsonl)"
   RESUME_CWD="${SESSION_CWD:-$REPO_ROOT}"
+  if [ "$SOURCE_AGENT" = pi ]; then
+    UUID="${UUID#*_}"                       # <timestamp>_<id> -> <id>
+    RESUME_CMD="pi --session $UUID"
+  else
+    RESUME_CMD="claude -r $UUID"
+  fi
   SESSION_LINE="Transcript: \`$TRANSCRIPT\`
-Resume:     \`cd $RESUME_CWD && claude -r $UUID\`"
+Resume:     \`cd $RESUME_CWD && $RESUME_CMD\`"
 fi
 step "source session: ${TRANSCRIPT:-not found}"
 
@@ -2158,16 +2196,34 @@ printf '%s\n' "$KICKOFF" > "$BRIEF_FILE" 2>/dev/null || true
 _brief_excl="$(git -C "$WORKTREE" rev-parse --git-path info/exclude 2>/dev/null)"
 [ -n "$_brief_excl" ] && { grep -qxF '/.spinoff-brief' "$_brief_excl" 2>/dev/null || printf '/.spinoff-brief\n' >> "$_brief_excl"; }
 
-LAUNCH_CMD="cd $(shq "$WORKTREE") && claude $(claude_args "$CLAUDE_SID_ARG" "$LABEL") \"\$(cat $(shq "$BRIEF_FILE"))\""
+# The agent command line for the new session. Pi takes the same session id and display name as flags and the
+# brief as its first message; it has no remote-control setting to turn off.
+agent_cmdline() {
+  case "$AGENT" in
+    pi) printf 'pi %s--name %s' "$CLAUDE_SID_ARG" "$(shq "$LABEL")" ;;
+    *)  printf 'claude %s' "$(claude_args "$CLAUDE_SID_ARG" "$LABEL")" ;;
+  esac
+}
+case "$AGENT" in pi) AGENT_NAME="Pi" ;; *) AGENT_NAME="Claude" ;; esac
+LAUNCH_CMD="cd $(shq "$WORKTREE") && $(agent_cmdline) \"\$(cat $(shq "$BRIEF_FILE"))\""
 # Recovery line for the summary: never references the brief file, so it stays
 # runnable even if that file is gone.
-MANUAL_CMD="cd $(shq "$WORKTREE") && claude $(claude_args "$CLAUDE_SID_ARG" "$LABEL")"
+MANUAL_CMD="cd $(shq "$WORKTREE") && $(agent_cmdline)"
 
 # Detect the backend once (KTD-2), then drive the launch through the neutral
 # verbs. resolve_launcher's precedence (herdr live > cmux > none) subsumes the old
 # CMUX_WORKSPACE_ID gate; LAUNCHER=none reproduces the previous no-op fallback
 # (worktree + handoff still produced, summary prints the manual line).
 resolve_launcher
+
+# --agent pi, and detection settled on a backend that cannot judge a Pi session. Exit 5 is "a backend was named
+# and would not take the launch; nothing launched": the worktree and handoff stay, and the exact line is printed.
+if [ "$AGENT" = pi ] && [ "$LAUNCHER" != rex ] && [ "$LAUNCHER" != none ]; then
+  echo "  ⚠ --agent pi launches only into REX so far, and this session is in $LAUNCHER. Nothing was launched." >&2
+  echo "    The worktree, branch and handoff are made. Start the briefed session yourself:" >&2
+  echo "    $MANUAL_CMD \"\$(cat .spinoff-brief)\"" >&2
+  exit 5
+fi
 
 # Now — and only now — is the recorded announcement actually a failure (KTD-8).
 #
@@ -2305,7 +2361,15 @@ else
       # the launch. It still runs because it is what dismisses the MCP trust modal
       # a fresh project path raises, which is what gets MCP servers enabled for the
       # new session. A session that never draws is now a WARNING, not a failure.
-      launcher_wait_ready
+      if [ "$AGENT" = pi ]; then
+        # The Claude readiness check reads Claude's screen (trust prompt, MCP modal, shortcut hints); Pi shows none of
+        # those and the brief is already on the launch. A short pause, then the exited-block check below decides.
+        LB_READY=0
+        step "  … pi: no screen to read; checking the block is still running"
+        sleep 3
+      else
+        launcher_wait_ready
+      fi
       if [ "$LAUNCHER" = herdr ] && [ "$KICKOFF_OK" = 1 ] && [ "$LB_READY" != 1 ] && herdr_claude_gone; then
         KICKOFF_OK=0
         KICKOFF_FAIL="claude is not running in $HERDR_PANE — it exited or never started"
@@ -2313,7 +2377,7 @@ else
       fi
       if [ "$LAUNCHER" = rex ] && [ "$KICKOFF_OK" = 1 ] && [ "$LB_READY" != 1 ] && rex_claude_gone; then
         KICKOFF_OK=0
-        KICKOFF_FAIL="claude is not running in $REX_BLK — it exited or never started"
+        KICKOFF_FAIL="$AGENT is not running in $REX_BLK — it exited or never started"
         echo "  ⚠ $KICKOFF_FAIL (rex reported: $REX_BLK_GONE_OUT)" >&2
       fi
       [ "$TARGET" = "workspace" ] && launcher_open_viewer
@@ -2392,12 +2456,12 @@ if [ -n "$UNNAMED_SURFACES" ]; then
   printf '%s\n' "$UNNAMED_SURFACES"
 fi
 if [ -n "$SURFACE_REF" ] && [ -n "$WORKSPACE_REF" ]; then
-  echo "  $LAUNCHER:      workspace $WORKSPACE_REF + agent $SURFACE_REF — new Claude session $SESS_STATE$VIEWER_NOTE"
+  echo "  $LAUNCHER:      workspace $WORKSPACE_REF + agent $SURFACE_REF — new $AGENT_NAME session $SESS_STATE$VIEWER_NOTE"
 elif [ -n "$SURFACE_REF" ]; then
   # Name the target that was actually used, not always "tab": a split reports a
   # split, and a split that FELL BACK to a tab reports the tab it really opened
   # (the verbs correct LAUNCH_WHERE when they fall back).
-  echo "  $LAUNCHER ${LAUNCH_WHERE:-tab}:  $SURFACE_REF — new Claude session $SESS_STATE"
+  echo "  $LAUNCHER ${LAUNCH_WHERE:-tab}:  $SURFACE_REF — new $AGENT_NAME session $SESS_STATE"
 elif [ -n "$WORKSPACE_REF" ]; then
   # Workspace was created (and focused) but no agent surface launched — don't claim
   # "not created" and strand the user in an empty focused workspace.
@@ -2436,7 +2500,7 @@ if [ "$BRIEF_ATTEMPTED" = "1" ] && [ "$KICKOFF_OK" != "1" ]; then
     echo "  $KICKOFF_FAIL." >&2
     echo "  The worktree, branch and handoff are intact. Start the briefed session in that pane:" >&2
     echo >&2
-    echo "    claude $(claude_args "$CLAUDE_SID_ARG" "$LABEL") \"\$(cat .spinoff-brief)\"" >&2
+    echo "    $(agent_cmdline) \"\$(cat .spinoff-brief)\"" >&2
     exit 3
   fi
   echo "  The launch itself did not complete — the failure is reported above, not swallowed." >&2

@@ -291,3 +291,149 @@ load launch-argv
   argv="$(launch_argv "$cmd")"
   assert_remote_control_off "$argv"
 }
+
+# ---- --agent pi: the new session runs Pi, not Claude --------------------------------------
+# A fake `pi` that records its argv, one argument per line, so the quoting is proved by what Pi receives.
+pi_stub() {
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s"\n' "$BATS_TEST_TMPDIR/pi-argv" > "$STUBDIR/pi"
+  chmod +x "$STUBDIR/pi"
+}
+# The command string the script handed rex (the last argument of `... -- sh -c <string>`).
+launched_string() { sed -nE 's/.* -- sh -c (.*)$/\1/p' "$REX_ARGV_LOG" | head -n 1; }
+
+PI_UUID="0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+@test "pi: a tab runs pi with the session id, the display name and the brief, and never claude" {
+  pi_stub
+  RARGS="--agent pi --session-id $PI_UUID" run_rex tab
+  [ "$status" -eq 0 ]
+  local cmd; cmd="$(launched_string)"
+  [[ "$cmd" == *" && pi --session-id '$PI_UUID' --name 'Test Label' \"\$(cat "* ]]
+  [[ "$cmd" != *claude* ]]
+  [[ "$output" == *"new Pi session open + briefed"* ]]
+  [[ "$output" != *"new Claude session"* ]]
+}
+
+@test "pi: the launch string, run through a real shell, hands pi exactly three arguments pairs: id, name, brief" {
+  pi_stub
+  RARGS="--agent pi --session-id $PI_UUID" run_rex tab
+  [ "$status" -eq 0 ]
+  local cmd; cmd="$(launched_string)"
+  run env PATH="$STUBDIR:/usr/bin:/bin" sh -c "$cmd"
+  [ "$status" -eq 0 ]
+  mapfile -t argv < "$BATS_TEST_TMPDIR/pi-argv"
+  [ "${argv[0]}" = "--session-id" ]
+  [ "${argv[1]}" = "$PI_UUID" ]
+  [ "${argv[2]}" = "--name" ]
+  [ "${argv[3]}" = "Test Label" ]
+  [[ "${argv[4]}" == *"Read docs/handoff.md"* ]]
+  [ "${#argv[@]}" -ge 5 ]
+}
+
+@test "pi: Claude's launch settings are not passed to pi" {
+  pi_stub
+  RARGS="--agent pi --session-id $PI_UUID" run_rex tab
+  [ "$status" -eq 0 ]
+  [[ "$(launched_string)" != *remoteControlAtStartup* ]]
+  [[ "$(launched_string)" != *--settings* ]]
+}
+
+@test "pi: a split launches pi beside the originating block" {
+  pi_stub
+  RARGS="--agent pi --from-surface block:bFROM --split-direction right" run_rex split
+  [ "$status" -eq 0 ]
+  grep -qE 'split -s session:sFROMBLOCK -b block:bFROM --split=right .* -- sh -c cd .* && pi ' "$REX_ARGV_LOG"
+}
+
+@test "pi: the Claude screen reader is skipped, so a Claude trust prompt on screen is never answered" {
+  pi_stub
+  REX_STUB_SCREEN=trustno RARGS="--agent pi" run_rex tab
+  [ "$status" -eq 0 ]
+  ! grep -qE 'send-key' "$REX_ARGV_LOG"
+  ! grep -qE '^--autostart=false capture' "$REX_ARGV_LOG"
+}
+
+@test "pi: a block that exited at once is reported as pi not running, with a pi recovery line, exit 3" {
+  pi_stub
+  REX_STUB_CHILD_EXITED=1 RARGS="--agent pi --session-id $PI_UUID" run_rex tab
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"pi is not running in"* ]]
+  [[ "$output" == *"pi --session-id '$PI_UUID' --name 'Test Label' \"\$(cat .spinoff-brief)\""* ]]
+  [[ "$output" != *"claude is not running"* ]]
+}
+
+@test "pi: a forced backend other than rex is refused before anything is made" {
+  pi_stub
+  RARGS="--agent pi --launcher herdr" run_rex tab
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--agent pi launches only into REX"* ]]
+  [ ! -d "$RREPO/worktrees/rtest" ]
+}
+
+@test "pi: a detected backend other than rex exits 5, keeps the worktree and prints the pi line" {
+  pi_stub
+  RARGS="--agent pi --launcher auto --session-id $PI_UUID" run_rex tab HERDR_ENV=1 HERDR_PANE_ID=p1
+  [ "$status" -eq 5 ]
+  [[ "$output" == *"--agent pi launches only into REX so far"* ]]
+  [[ "$output" == *"pi --session-id '$PI_UUID' --name 'Test Label'"* ]]
+  [ -d "$RREPO/worktrees/rtest" ]
+  ! grep -qE ' -- sh -c ' "$REX_ARGV_LOG"
+}
+
+@test "pi: an unknown --agent is refused" {
+  RARGS="--agent gemini" run_rex tab
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"invalid --agent 'gemini'"* ]]
+}
+
+@test "claude stays the default: no --agent still launches claude with its settings" {
+  RARGS="--session-id $PI_UUID" run_rex tab
+  [ "$status" -eq 0 ]
+  local cmd; cmd="$(launched_string)"
+  [[ "$cmd" == *" && claude --session-id '$PI_UUID' --name 'Test Label' --settings "* ]]
+  [[ "$output" == *"new Claude session open + briefed"* ]]
+  [[ "$cmd" != *" pi "* ]]
+}
+
+# ---- the originating session: where its transcript is and how it resumes --------------------
+make_pi_session() { # cwd uuid
+  local key; key="--$(printf '%s' "$1" | sed 's#^/##; s#/#-#g')--"
+  mkdir -p "$BATS_TEST_TMPDIR/home/.pi/agent/sessions/$key"
+  : > "$BATS_TEST_TMPDIR/home/.pi/agent/sessions/$key/2026-12-02T10-00-00-000Z_$2.jsonl"
+}
+
+@test "source pi: the handoff links the Pi transcript and resumes it with pi --session" {
+  pi_stub
+  make_pi_session /work/some/project "$PI_UUID"
+  HOME="$BATS_TEST_TMPDIR/home" RARGS="--source-agent pi --session-cwd /work/some/project" run_rex tab
+  [ "$status" -eq 0 ]
+  local doc="$RREPO/worktrees/rtest/docs/handoff.md"
+  grep -qF "sessions/--work-some-project--/2026-12-02T10-00-00-000Z_$PI_UUID.jsonl" "$doc"
+  grep -qF "cd /work/some/project && pi --session $PI_UUID" "$doc"
+  ! grep -q "claude -r" "$doc"
+}
+
+@test "source pi: a Pi session folder with several files resolves to the newest" {
+  make_pi_session /work/some/project 11111111-1111-4111-8111-111111111111
+  sleep 1
+  make_pi_session /work/some/project 22222222-2222-4222-8222-222222222222
+  touch "$BATS_TEST_TMPDIR/home/.pi/agent/sessions/--work-some-project--/"*22222222*
+  HOME="$BATS_TEST_TMPDIR/home" RARGS="--source-agent pi --session-cwd /work/some/project" run_rex tab
+  [ "$status" -eq 0 ]
+  grep -qF "pi --session 22222222-2222-4222-8222-222222222222" "$RREPO/worktrees/rtest/docs/handoff.md"
+}
+
+@test "source pi, no session folder: the handoff says the transcript was not found, and the run still succeeds" {
+  HOME="$BATS_TEST_TMPDIR/home" RARGS="--source-agent pi --session-cwd /nowhere/at/all" run_rex tab
+  [ "$status" -eq 0 ]
+  grep -qF "(session transcript not found)" "$RREPO/worktrees/rtest/docs/handoff.md"
+}
+
+@test "source claude stays the default: a Claude transcript resumes with claude -r" {
+  local key="-work-some-project"
+  mkdir -p "$BATS_TEST_TMPDIR/home/.claude/projects/$key"
+  : > "$BATS_TEST_TMPDIR/home/.claude/projects/$key/$PI_UUID.jsonl"
+  HOME="$BATS_TEST_TMPDIR/home" RARGS="--session-transcript $BATS_TEST_TMPDIR/home/.claude/projects/$key/$PI_UUID.jsonl --session-cwd /work/some/project" run_rex tab
+  [ "$status" -eq 0 ]
+  grep -qF "cd /work/some/project && claude -r $PI_UUID" "$RREPO/worktrees/rtest/docs/handoff.md"
+}
