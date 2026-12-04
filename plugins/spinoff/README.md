@@ -7,15 +7,20 @@ of work, spin it into a **fresh git worktree** with a **new, already-briefed
 Claude session** — so the current session stays focused and the new one picks up
 exactly where this one left off.
 
-Three flavours:
+Four ways in:
 
-- **`/start-session`** (and the `/start` alias) — a new **tab** where you are now.
+- **`/start [tab|split|workspace] [claude|pi] <topic>`** — the `start` skill itself. The first
+  word picks where the new session lands; with none it is a **split** beside you. In
+  Claude Code the new session runs Claude; in Pi it runs Pi.
+- **`/start-session`** — a new **tab** where you are now.
 - **`/start-split`** — a **split beside the pane you're in**, in the same tab.
 - **`/start-workspace`** — a **brand-new workspace**, two panes: briefed Claude on
   the left, the handoff rendered on the right.
 
 It launches through whichever terminal you're actually in — **herdr**, **cmux**, **REX** or
-**ghostty**, auto-detected, no flag needed.
+**ghostty**, auto-detected, no flag needed. A **Pi** session launches only into **REX** for now;
+anywhere else the worktree and handoff are made, the script exits 5 and prints the `pi` line
+to run by hand.
 
 The mechanical work (worktree, handoff, the launch, readiness polling) runs in a
 **background agent**, so it doesn't eat the context of the session you ran it from.
@@ -27,13 +32,31 @@ The mechanical work (worktree, handoff, the launch, readiness polling) runs in a
 /plugin install spinoff@shrimpshack
 ```
 
+## Use in Pi
+
+Pi loads the skill and a `/start` prompt from this folder (`package.json` has a `pi` key). After
+installing the plugin for Claude Code, add the folder to Pi's `packages` in
+`~/.pi/agent/settings.json`:
+
+```json
+"packages": ["~/.claude/plugins/marketplaces/shrimpshack/plugins/spinoff"]
+```
+
+That path is the marketplace clone, so Pi follows the clone's version, which can be newer than
+the copy Claude Code has cached until it next refreshes. Pi has no background agent tool: the
+skill runs the script itself, and says so in its "Running in Pi" section.
+
 ## Use
 
 It's **command-invoked only** — it never fires on its own from how you phrase
 something. Run:
 
 ```
-/start-session              # new tab where you are (alias: /start)
+/start                      # split beside the current pane (the skill, default target)
+/start tab crop snapping    # a new tab instead, seeding the name and handoff focus
+/start split split the parser   # a topic that starts with a target word: name the target first
+/start claude workspace     # from Pi: run Claude in a new two-pane workspace
+/start-session              # new tab where you are
 /start-split                # split beside the current pane
 /start-split left           # …on the left instead
 /start-workspace            # brand-new two-pane workspace

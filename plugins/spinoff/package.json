@@ -1,0 +1,9 @@
+{
+  "name": "spinoff",
+  "private": true,
+  "description": "Spinoff for Pi: the start skill and a /start prompt. Claude Code installs the plugin; this file only tells Pi what to load.",
+  "pi": {
+    "skills": ["./skills"],
+    "prompts": ["./pi/prompts/*.md"]
+  }
+}

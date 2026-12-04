@@ -4,7 +4,7 @@ description: Spin the current topic/plan/idea off into a fresh worktree + a brie
 
 The current topic, plan, or idea we've been discussing is becoming its own batch of work. Spin it off into a **split beside the pane I'm in**, in this same tab — herdr, cmux, REX or ghostty, whichever this session is running in.
 
-Invoke the **spinoff** skill and follow it end to end with `--target split`. The skill owns the workflow — synthesize the handoff, confirm the branch base (here, before backgrounding), resolve this session's transcript, dispatch a background agent to run the spinoff script, and relay the result.
+Invoke the **`spinoff:start`** skill and follow it end to end with `--target split`. The skill owns the workflow — synthesize the handoff, confirm the branch base (here, before backgrounding), resolve this session's transcript, dispatch a background agent to run the spinoff script, and relay the result.
 
 One extra thing this target needs: resolve the **originating pane** here, in this session, and pass it as `--from-surface`. The background agent that runs the script doesn't inherit it, and without it the script opens a tab instead of a split. On herdr pass `$HERDR_PANE_ID`, on cmux pass `$CMUX_SURFACE_ID`, and on ghostty pass `$(tty)` — not `$GHOSTTY_SURFACE_ID`, which matches nothing.
 
